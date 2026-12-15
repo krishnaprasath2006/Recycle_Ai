@@ -1,5 +1,6 @@
+from typing import Any
+
 from pydantic import BaseModel, Field
-from typing import Optional, Any
 
 
 class Detection(BaseModel):
@@ -11,42 +12,46 @@ class Detection(BaseModel):
     x2: float
     y2: float
     # Optional multi-head (Bower) fields
-    object_type: Optional[str] = None
-    material_type: Optional[str] = None
-    object_confidence: Optional[float] = Field(default=None, ge=0.0, le=1.0)
-    material_confidence: Optional[float] = Field(default=None, ge=0.0, le=1.0)
-    object_class_id: Optional[int] = None
-    material_class_id: Optional[int] = None
+    object_type: str | None = None
+    material_type: str | None = None
+    object_confidence: float | None = Field(default=None, ge=0.0, le=1.0)
+    material_confidence: float | None = Field(default=None, ge=0.0, le=1.0)
+    object_class_id: int | None = None
+    material_class_id: int | None = None
 
 
 class ModelInfo(BaseModel):
     id: str
     name: str
     num_classes: Any = None
-    type: Optional[str] = None
+    type: str | None = None
 
 
 class DetectionResponse(BaseModel):
     count: int
     detections: list[Detection]
-    annotated_image: str  # JPEG data URL for the frontend preview
-    inference_ms: Optional[float] = None
-    model: Optional[ModelInfo] = None
+    width: int
+    height: int
+    counts: dict[str, int]
+    annotated_image: str | None = None
+    inference_ms: float | None = None
+    model: ModelInfo | None = None
 
 
 class BatchItemResult(BaseModel):
+    counts: dict[str, int] | None = None
     filename: str
     ok: bool
-    count: Optional[int] = None
-    detections: Optional[list[Detection]] = None
-    annotated_image: Optional[str] = None
-    inference_ms: Optional[float] = None
-    error: Optional[str] = None
+    count: int | None = None
+    detections: list[Detection] | None = None
+    annotated_image: str | None = None
+    inference_ms: float | None = None
+    error: str | None = None
 
 
 class BatchDetectionResponse(BaseModel):
     results: list[BatchItemResult]
-    model: Optional[ModelInfo] = None
+    model: ModelInfo | None = None
     total: int
     succeeded: int
     failed: int

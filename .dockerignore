@@ -1,0 +1,12 @@
+.git
+.venv
+**/.env*
+**/node_modules
+**/dist
+**/__pycache__
+**/.pytest_cache
+backend/models/*.onnx*
+backend/models/*.pt
+!backend/models/best.pt
+!backend/models/mira_exp019.pt
+runs
