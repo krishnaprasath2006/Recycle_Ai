@@ -1,3 +1,4 @@
+import { onDevice, infer, warmup } from "./device.js";
 import { Tracker } from "./tracker.js";
 
 export const api = (import.meta.env.VITE_API_BASE_URL || "").replace(/\/$/, "");
@@ -7,6 +8,7 @@ export const label = (name) =>
     : name.replaceAll("_", " ").replace(/^./, (c) => c.toUpperCase());
 
 export async function post(path, body, signal) {
+  if (onDevice) return infer(path, body, signal);
   const r = await fetch(api + path, { method: "POST", body, signal });
   const data = await r.json().catch(() => ({}));
   if (!r.ok || (data.count === undefined && !data.results)) {
@@ -180,6 +182,10 @@ export function startFeed({
   async function open() {
     if (!navigator.mediaDevices?.getUserMedia)
       throw new Error("Camera access requires HTTPS or localhost.");
+    if (onDevice) {
+      await warmup(AbortSignal.any([signal, AbortSignal.timeout(120000)]));
+      if (signal.aborted) return;
+    }
     stream = await navigator.mediaDevices.getUserMedia({
       audio: false,
       video: {

@@ -7,10 +7,12 @@
     "test": "node --test",
     "dev": "vite --host 127.0.0.1 --port 5175 --strictPort",
     "build": "vite build",
-    "preview": "vite preview --host 127.0.0.1 --port 5175 --strictPort"
+    "preview": "vite preview --host 127.0.0.1 --port 5175 --strictPort",
+    "build:browser": "vite build --mode browser && node scripts/copy-runtime.mjs"
   },
   "dependencies": {
     "lucide-react": "^0.468.0",
+    "onnxruntime-web": "1.22.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1"
   },

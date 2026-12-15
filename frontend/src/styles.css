@@ -576,3 +576,10 @@ details p {
     padding: 10px 14px;
   }
 }
+.stage .sample {
+  margin-top: 14px;
+  font-size: 13px;
+  color: var(--sub);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}

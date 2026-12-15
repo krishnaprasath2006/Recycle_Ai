@@ -1,3 +1,4 @@
+import { onDevice, localInfo } from "./device.js";
 import { useEffect, useState, useRef } from "react";
 import {
   Recycle,
@@ -187,13 +188,19 @@ function Camera({ model, threshold }) {
               </div>
               <h2>
                 {status === "starting"
-                  ? "Connecting to camera…"
+                  ? onDevice
+                    ? "Preparing models and camera…"
+                    : "Connecting to camera…"
                   : status === "stopped"
                     ? "Camera stopped"
                     : "Ready to track"}
               </h2>
               <p>Keep the camera steady and move items through the frame.</p>
-              <p>Frames go to the detection server for analysis.</p>
+              <p>
+                {onDevice
+                  ? "Video stays on your device. Models download on first use."
+                  : "Frames go to the detection server for analysis."}
+              </p>
             </>
           )}
           {active && (
@@ -386,6 +393,12 @@ function Photos({ threshold }) {
             <>
               <LoaderCircle className="spin" size={34} />
               <h2>Analyzing images…</h2>
+              {onDevice && (
+                <p>
+                  First use downloads the models. Your photos stay on your
+                  device.
+                </p>
+              )}
               <button onClick={() => controller.current.abort()}>Cancel</button>
             </>
           ) : row ? (
@@ -406,6 +419,28 @@ function Photos({ threshold }) {
                 <Upload />
                 Choose images
               </button>
+              {onDevice && (
+                <button
+                  className="sample"
+                  onClick={async () => {
+                    try {
+                      const r = await fetch("/coffee.png");
+                      if (!r.ok) throw Error();
+                      await scan([
+                        new File(
+                          [await r.blob()],
+                          "Coffee cup · Rachel Michetti (CC0).png",
+                          { type: "image/png" },
+                        ),
+                      ]);
+                    } catch {
+                      setError("Could not load the sample image.");
+                    }
+                  }}
+                >
+                  Try a sample photo
+                </button>
+              )}
             </>
           )}
         </div>
@@ -506,6 +541,10 @@ export default function App() {
     [threshold, setThreshold] = useState(0.3),
     [settings, setSettings] = useState(false);
   useEffect(() => {
+    if (onDevice) {
+      setModel(localInfo);
+      return;
+    }
     const c = new AbortController();
     fetch(api + "/api/model", { signal: c.signal })
       .then((r) => r.json())
@@ -531,7 +570,9 @@ export default function App() {
             {!model
               ? "Connecting"
               : model.checkpoint_exists
-                ? "System ready"
+                ? onDevice
+                  ? "On-device detection"
+                  : "System ready"
                 : "Check API"}
           </span>
         </div>
@@ -540,7 +581,11 @@ export default function App() {
         <div className="heading">
           <div>
             <h1>Waste detection</h1>
-            <p>Identify and count waste in photos or a live camera feed.</p>
+            <p>
+              {onDevice
+                ? "Analyze photos and live video privately on your device."
+                : "Identify and count waste in photos or a live camera feed."}
+            </p>
           </div>
           <button
             className="settings"
@@ -589,6 +634,15 @@ export default function App() {
         <footer>
           <span>
             {model?.name || "ReCycleAI"} · {model?.engine || "YOLO11"}
+            {onDevice && (
+              <a
+                href="https://github.com/krishnaprasath2006/Recycle_Ai/tree/vercel-live"
+                target="_blank"
+                rel="noreferrer"
+              >
+                Source
+              </a>
+            )}
           </span>
           <details>
             <summary>

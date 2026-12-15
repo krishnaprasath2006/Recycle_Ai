@@ -9,6 +9,7 @@ const options = {
 };
 export default defineConfig({
   plugins: [react()],
+  worker: { format: "es" },
   server: options,
   preview: options,
 });

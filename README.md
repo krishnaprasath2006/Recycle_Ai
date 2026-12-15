@@ -1,5 +1,13 @@
 # ReCycleAI
 
+## Vercel deployment branch
+
+The Vercel build runs the three exported ONNX models in a web worker. Photos and live frames stay in the browser. The first scan downloads about 42 MB of runtime and model assets. Use a current browser with WebAssembly SIMD and OffscreenCanvas. Detection speed depends on the device. Earlier FastAPI performance figures apply to the server build only. The [sample coffee photograph](https://github.com/scikit-image/scikit-image/blob/v0.24.0/skimage/data/_fetchers.py) is CC0 by Rachel Michetti. The [YOLO11 models](https://www.ultralytics.com/license) use the Ultralytics AGPL-3.0 distribution. See [model sources](backend/models/README.md).
+
+Use the Git branch `vercel-live` with the Vite preset and the included vercel.json. To reproduce the browser build, run `npm ci`, `npm run build:browser` and `npm run preview` from `frontend`. Use the Vercel response headers for multithreaded WASM. No API keys or environment variables are required.
+
+## Local FastAPI build
+
 Upload a photo or start a camera session to find waste objects, see labeled boxes and count new arrivals by minute. No login, database, API key or hosted prediction service is required. FastAPI serves the built React UI and runs the detector on the same machine.
 
 ## Run on Windows
