@@ -1,765 +1,611 @@
-import { useState, useRef, useEffect, useCallback } from 'react';
+import { useEffect, useState, useRef } from "react";
+import {
+  Recycle,
+  Image as Photo,
+  Video,
+  Upload,
+  Download,
+  ScanLine,
+  SlidersHorizontal,
+  Scan,
+  Activity,
+  Square,
+  Timer,
+  Boxes,
+  X,
+  AlertCircle,
+  CircleCheck,
+  LoaderCircle,
+  ArrowUpRight,
+} from "lucide-react";
+import { api, startFeed, post, label } from "./camera";
 
-const API_BASE = import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000';
-const DETECTION_INTERVAL_MS = 1000; // ~1 detection per second (CPU-friendly)
-const CAPTURE_WIDTH = 640;
-const CAPTURE_HEIGHT = 480;
+const empty = {
+  boxes: [],
+  fps: "–",
+  ms: null,
+  minute: 1,
+  seconds: 60,
+  total: 0,
+  counts: {},
+  history: [],
+};
+const sum = (counts) => Object.values(counts).reduce((a, b) => a + b, 0);
+const entries = (counts) => Object.entries(counts).sort((a, b) => b[1] - a[1]);
+const describe = (counts) =>
+  entries(counts)
+    .map(([k, n]) => label(k) + " × " + n)
+    .join(" · ");
 
-export default function App() {
-  /* ---------- Image upload state (existing) ---------- */
-  const [file, setFile] = useState(null);
-  const [files, setFiles] = useState([]);
-  const [preview, setPreview] = useState('');
-  const [result, setResult] = useState(null);
-  const [batchResults, setBatchResults] = useState(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-  const [activeTab, setActiveTab] = useState('upload'); // 'upload' | 'camera'
+function Scanner() {
+  return (
+    <svg className="scanner" viewBox="0 0 220 174" aria-hidden="true">
+      <defs>
+        <linearGradient id="body">
+          <stop stopColor="#9df79a" stopOpacity=".03" />
+          <stop offset=".3" stopColor="#acff9e" stopOpacity=".38" />
+          <stop offset=".65" stopColor="#81de97" stopOpacity=".06" />
+          <stop offset="1" stopColor="#acff9e" stopOpacity=".3" />
+        </linearGradient>
+        <linearGradient id="beam">
+          <stop stopColor="#baff9c" stopOpacity="0" />
+          <stop offset=".5" stopColor="#caffab" />
+          <stop offset="1" stopColor="#baff9c" stopOpacity="0" />
+        </linearGradient>
+      </defs>
+      <path
+        d="M56 35V20h15m78 0h15v15m0 105v15h-15m-78 0H56v-15"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="2"
+      />
+      <g
+        transform="rotate(23 110 87)"
+        stroke="currentColor"
+        strokeLinejoin="round"
+        fill="url(#body)"
+      >
+        <rect x="99" y="20" width="22" height="12" rx="3" fill="#91de8d" />
+        <path d="M100 32h20v10q0 5 8 11t8 14v16l-3 6 3 6v8l-3 5 3 5v8l-3 5 3 5v9q-1 10-13 10H97q-12 0-13-10v-9l3-5-3-5v-8l3-5-3-5v-8l3-6-3-6V67q0-8 8-14t8-11z" />
+        <path
+          d="M97 37h26M85 65q25 7 50 0M85 80q25 7 50 0M87 89q23 6 46 0m-46 19q23 6 46 0m-46 18q23 6 46 0m-47 13q24 6 48 0"
+          opacity=".8"
+          fill="none"
+        />
+        <path
+          d="M105 45Q93 60 93 64v16m0 16v6m0 12v6m0 12v6"
+          fill="none"
+          strokeWidth="3"
+          opacity=".7"
+        />
+      </g>
+      <path
+        d="M0 85h220"
+        stroke="url(#beam)"
+        strokeWidth="2"
+        style={{ filter: "drop-shadow(0 0 5px #9af191)" }}
+      />
+    </svg>
+  );
+}
 
-  /* ---------- Model info ---------- */
-  const [modelInfo, setModelInfo] = useState(null);
+function List({ counts, message }) {
+  return Object.keys(counts).length ? (
+    <ul>
+      {entries(counts).map(([k, n]) => (
+        <li key={k}>
+          <span>{label(k)}</span>
+          <b>{n}</b>
+        </li>
+      ))}
+    </ul>
+  ) : (
+    <div className="empty">
+      <Boxes size={29} strokeWidth={1.4} />
+      {message}
+    </div>
+  );
+}
 
-  /* ---------- Live camera state (new) ---------- */
-  const videoRef = useRef(null);
-  const captureCanvasRef = useRef(null); // hidden canvas for frame capture
-  const overlayRef = useRef(null); // visible overlay for bounding boxes
-  const streamRef = useRef(null);
-  const captureWidthRef = useRef(CAPTURE_WIDTH);
-  const captureHeightRef = useRef(CAPTURE_HEIGHT);
-  const loopRef = useRef(false);
-  const abortControllerRef = useRef(null);
-
-  const [isCameraOn, setIsCameraOn] = useState(false);
-  const [isDetectionOn, setIsDetectionOn] = useState(false);
-  const [cameraError, setCameraError] = useState('');
-  const [cameraStatus, setCameraStatus] = useState('disconnected'); // disconnected | requesting-permission | initializing | active | permission-denied | unavailable | error
-  const [detectionStatus, setDetectionStatus] = useState('idle'); // idle | starting | running | paused | error
-  const [detections, setDetections] = useState([]);
-  const [detectionBusy, setDetectionBusy] = useState(false);
-  const [objectCount, setObjectCount] = useState(0);
-  const [lastInferenceAt, setLastInferenceAt] = useState(null);
-  const [inferenceDuration, setInferenceDuration] = useState(null);
-
-  /* ---------- Model info ---------- */
-  useEffect(() => {
-    let cancelled = false;
-    async function loadModel() {
-      try {
-        const res = await fetch(`${API_BASE}/api/model`);
-        if (!res.ok) return;
-        const data = await res.json();
-        if (!cancelled) setModelInfo(data);
-      } catch {
-        // ignore - health pill will show connection issues
-      }
-    }
-    loadModel();
-    return () => { cancelled = true; };
-  }, []);
-
-  const activeModel = modelInfo?.active || null;
-  const activeModelLabel = activeModel
-    ? `${activeModel.name} - ${activeModel.num_classes}-Class Waste Detection`
-    : 'ReCycleAI - Waste Detection';
-  const activeClassNames = activeModel?.class_names || [];
-
-  /* ---------- Image upload functions (existing) ---------- */
-  function chooseFile(event) {
-    const selected = Array.from(event.target.files || []);
-    setFiles(selected);
-    setFile(selected[0] || null);
-    setResult(null);
-    setBatchResults(null);
-    setError('');
-    setPreview(selected[0] ? URL.createObjectURL(selected[0]) : '');
+function Camera({ model, threshold }) {
+  const video = useRef(null),
+    overlay = useRef(null),
+    stop = useRef(null);
+  const [status, setStatus] = useState("idle"),
+    [error, setError] = useState("");
+  const [fast, setFast] = useState(true),
+    [stats, setStats] = useState(empty);
+  const active = status === "active",
+    running = active || status === "starting";
+  function end() {
+    stop.current?.();
+    setStatus("stopped");
+    setStats((s) => ({ ...s, boxes: [], fps: "–", ms: null }));
   }
+  useEffect(() => {
+    const hide = () => {
+      if (document.hidden && stop.current) end();
+    };
+    document.addEventListener("visibilitychange", hide);
+    window.addEventListener("pagehide", end);
+    return () => {
+      stop.current?.();
+      document.removeEventListener("visibilitychange", hide);
+      window.removeEventListener("pagehide", end);
+    };
+  }, []);
+  function start() {
+    setStatus("starting");
+    setError("");
+    setStats(empty);
+    stop.current = startFeed({
+      video: video.current,
+      overlay: overlay.current,
+      fast,
+      confidence: threshold,
+      target: model?.live_fps || 32,
+      onStart: () => setStatus("active"),
+      onError: (e) => {
+        end();
+        setError(e);
+      },
+      onFrame: setStats,
+      onTick: (data) => setStats((s) => ({ ...s, ...data })),
+    });
+  }
+  const visible = {};
+  for (const box of stats.boxes)
+    visible[box.class_name] = (visible[box.class_name] || 0) + 1;
+  return (
+    <div className="layout">
+      <section>
+        <div className="bar">
+          <strong>
+            <Video /> Camera feed
+          </strong>
+          <select
+            aria-label="Camera mode"
+            value={fast ? "fast" : "detail"}
+            disabled={running}
+            onChange={(e) => setFast(e.target.value === "fast")}
+          >
+            <option value="fast">Fast · {model?.live_size || 384}px</option>
+            <option value="detail">
+              Detail · {model?.image_size || 640}px
+            </option>
+          </select>
+        </div>
+        <div className="stage">
+          <div className="feed" hidden={!active}>
+            <video muted playsInline ref={video} />
+            <canvas ref={overlay} />
+          </div>
+          {!active && (
+            <>
+              <div className="lens">
+                <Video size={40} />
+              </div>
+              <h2>
+                {status === "starting"
+                  ? "Connecting to camera…"
+                  : status === "stopped"
+                    ? "Camera stopped"
+                    : "Ready to track"}
+              </h2>
+              <p>Keep the camera steady and move items through the frame.</p>
+              <p>Frames go to the detection server for analysis.</p>
+            </>
+          )}
+          {active && (
+            <span className="live">
+              <i /> LIVE
+            </span>
+          )}
+        </div>
+        {error && <ErrorText text={error} />}
+        <div className="bar controls">
+          <span className="mono">
+            {stats.fps} FPS &nbsp; / &nbsp;{" "}
+            {stats.ms == null ? "–" : Math.round(stats.ms)} ms
+          </span>
+          <button
+            className={running ? "secondary" : "primary"}
+            onClick={running ? end : start}
+          >
+            {running ? (
+              <>
+                <Square />
+                Stop camera
+              </>
+            ) : (
+              <>
+                <Video />
+                Start camera
+              </>
+            )}
+          </button>
+        </div>
+      </section>
+      <aside>
+        <div className="bar">
+          <strong>
+            <Activity /> Live counts
+          </strong>
+          <span className="mono">
+            MIN {String(stats.minute).padStart(2, "0")}
+          </span>
+        </div>
+        <div className="metrics">
+          <div>
+            <b>{stats.boxes.length}</b>Visible
+          </div>
+          <div>
+            <b>{sum(stats.counts)}</b>This min
+          </div>
+          <div>
+            <b>{stats.total}</b>Session
+          </div>
+        </div>
+        <h3>In frame</h3>
+        <List counts={visible} message="Waiting for confirmed tracks" />
+        <h3>
+          New this minute{" "}
+          <span>
+            <Timer />
+            {stats.seconds}s
+          </span>
+        </h3>
+        <div className="timer">
+          <div style={{ width: (stats.seconds / 60) * 100 + "%" }} />
+        </div>
+        <p className="explain">
+          {describe(stats.counts) || "No new objects yet."}
+        </p>
+        {stats.history.length > 0 && (
+          <details open>
+            <summary>Previous minutes</summary>
+            <div className="history">
+              {stats.history.map((r) => (
+                <p key={r.minute}>
+                  Min {r.minute} · {sum(r.counts)} objects
+                  <br />
+                  {describe(r.counts)}
+                </p>
+              ))}
+            </div>
+          </details>
+        )}
+        <p className="hint">
+          Each track counts once after two sightings. An item that leaves and
+          returns may count again. Starting a new session resets the totals.
+        </p>
+      </aside>
+    </div>
+  );
+}
 
-  async function detectUpload() {
-    if (files.length === 0 && !file) return;
+const ErrorText = ({ text }) => (
+  <div role="alert">
+    <AlertCircle />
+    {text}
+  </div>
+);
+function Photos({ threshold }) {
+  const input = useRef(null),
+    controller = useRef(null);
+  const [busy, setBusy] = useState(false),
+    [error, setError] = useState(""),
+    [drag, setDrag] = useState(false);
+  const [rows, setRows] = useState([]),
+    [index, setIndex] = useState(0);
+  const row = rows[index];
+  useEffect(() => () => controller.current?.abort(), []);
+  async function scan(list) {
+    const files = Array.from(list);
+    if (!files.length || busy) return;
+    setError("");
+    if (
+      files.length > 10 ||
+      files.some((f) => f.size > 15 * 1024 ** 2) ||
+      files.reduce((n, f) => n + f.size, 0) > 31 * 1024 ** 2
+    ) {
+      setError("Choose up to 10 photos, 15 MB each and 31 MB total.");
+      return;
+    }
+    setRows([]);
+    setIndex(0);
     setBusy(true);
-    setError('');
-    setResult(null);
-    setBatchResults(null);
+    const batch = files.length > 1;
+    const body = new FormData();
+    files.forEach((file) => body.append(batch ? "files" : "file", file));
+    controller.current = new AbortController();
     try {
-      if (files.length > 1) {
-        const body = new FormData();
-        files.forEach((f) => body.append('files', f));
-        const response = await fetch(`${API_BASE}/api/detect/batch`, { method: 'POST', body });
-        const data = await response.json();
-        if (!response.ok) throw new Error(data.detail || 'Batch detection request failed.');
-        setBatchResults(data);
-      } else {
-        const single = files[0] || file;
-        const body = new FormData();
-        body.append('file', single);
-        const response = await fetch(`${API_BASE}/api/detect`, { method: 'POST', body });
-        const data = await response.json();
-        if (!response.ok) throw new Error(data.detail || 'Detection request failed.');
-        setResult(data);
-      }
-    } catch (err) {
-      setError(err.message || 'Could not connect to the ReCycleAI API.');
+      const data = await post(
+        "/api/detect" + (batch ? "/batch" : "") + "?confidence=" + threshold,
+        body,
+        AbortSignal.any([
+          controller.current.signal,
+          AbortSignal.timeout(90000),
+        ]),
+      );
+      setRows(
+        batch ? data.results : [{ ...data, ok: true, filename: files[0].name }],
+      );
+    } catch (e) {
+      if (e.name !== "AbortError") setError(e.message);
     } finally {
       setBusy(false);
     }
   }
-
-  /* ---------- Live camera functions (new) ---------- */
-
-  // Cleanup on unmount
-  useEffect(() => {
-    return () => {
-      stopCamera();
-    };
-  }, []);
-
-  // Resize overlay canvas to match the displayed video box exactly
-  const resizeOverlay = useCallback(() => {
-    const video = videoRef.current;
-    const overlay = overlayRef.current;
-    if (!video || !overlay) return;
-    const rect = video.getBoundingClientRect();
-    const displayW = Math.max(rect.width, 1);
-    const displayH = Math.max(rect.height, 1);
-    overlay.width = displayW;
-    overlay.height = displayH;
-    drawBoxes(detections);
-  }, [detections]);
-
-  useEffect(() => {
-    window.addEventListener('resize', resizeOverlay);
-    return () => window.removeEventListener('resize', resizeOverlay);
-  }, [resizeOverlay]);
-
-  async function startCamera() {
-    setCameraError('');
-    setCameraStatus('requesting-permission');
-
-    // Try multiple constraint sets as fallback.
-    // Desktop systems typically only have a user-facing webcam;
-    // 'environment' (rear camera) often does not exist.
-    const constraintSets = [
-      {
-        video: {
-          width: { ideal: CAPTURE_WIDTH },
-          height: { ideal: CAPTURE_HEIGHT },
-          facingMode: 'environment',
-        },
-        audio: false,
-      },
-      {
-        video: {
-          width: { ideal: CAPTURE_WIDTH },
-          height: { ideal: CAPTURE_HEIGHT },
-          facingMode: 'user',
-        },
-        audio: false,
-      },
-      {
-        video: {
-          width: { ideal: CAPTURE_WIDTH },
-          height: { ideal: CAPTURE_HEIGHT },
-        },
-        audio: false,
-      },
-      {
-        video: true,
-        audio: false,
-      },
-    ];
-
-    let lastError = null;
-
-    for (const constraints of constraintSets) {
-      try {
-        setCameraStatus('initializing');
-        const stream = await navigator.mediaDevices.getUserMedia(constraints);
-
-        streamRef.current = stream;
-        const video = videoRef.current;
-        if (!video) throw new Error('Video element not found.');
-
-        video.srcObject = stream;
-
-        // Explicitly play the video — autoplay attribute alone is unreliable
-        // after dynamic srcObject assignment.
-        await video.play();
-
-        await new Promise((resolve, reject) => {
-          if (video.readyState >= 2) {
-            resolve();
-            return;
-          }
-          video.onloadedmetadata = () => resolve();
-          video.onerror = () => reject(new Error('Failed to load video stream.'));
-        });
-
-        captureWidthRef.current = video.videoWidth > 0 ? video.videoWidth : CAPTURE_WIDTH;
-        captureHeightRef.current = video.videoHeight > 0 ? video.videoHeight : CAPTURE_HEIGHT;
-
-        resizeOverlay();
-        setIsCameraOn(true);
-        setCameraStatus('active');
-        setIsDetectionOn(false);
-        setDetectionStatus('idle');
-        return; // Success — exit the retry loop.
-      } catch (err) {
-        lastError = err;
-        // Continue to the next constraint set.
-        if (err.name === 'NotAllowedError') {
-          setCameraStatus('permission-denied');
-          setCameraError('Camera permission denied. Please allow camera access and try again.');
-          break; // Don't retry other constraints if permission was denied.
-        }
-      }
-    }
-
-    // All constraint sets failed.
-    setCameraStatus('error');
-    setDetectionStatus('error');
-    if (lastError) {
-      if (lastError.name === 'NotFoundError') {
-        setCameraError('No camera found on this device.');
-      } else if (lastError.name === 'NotReadableError') {
-        setCameraError('Camera is already in use by another application.');
-      } else if (lastError.name === 'NotSupportedError' || lastError.name === 'TypeError') {
-        setCameraError('Camera access is not supported in this browser.');
-      } else {
-        setCameraError(`Unable to start camera: ${lastError.message}`);
-      }
-    }
-  }
-
-  function stopCamera() {
-    setIsDetectionOn(false);
-    setIsCameraOn(false);
-    loopRef.current = false;
-
-    // Abort any in-flight request
-    if (abortControllerRef.current) {
-      abortControllerRef.current.abort();
-      abortControllerRef.current = null;
-    }
-
-    if (streamRef.current) {
-      streamRef.current.getTracks().forEach((track) => track.stop());
-      streamRef.current = null;
-    }
-
-    const video = videoRef.current;
-    if (video) {
-      video.pause();
-      video.srcObject = null;
-    }
-
-    setCameraStatus('disconnected');
-    setDetectionStatus('idle');
-    setDetections([]);
-    setObjectCount(0);
-    setLastInferenceAt(null);
-    setInferenceDuration(null);
-    setCameraError('');
-    clearOverlay();
-  }
-
-  function clearOverlay() {
-    const overlay = overlayRef.current;
-    if (!overlay) return;
-    const ctx = overlay.getContext('2d');
-    ctx.clearRect(0, 0, overlay.width || 0, overlay.height || 0);
-  }
-
-  function toggleDetection() {
-    if (!isCameraOn) return;
-    setIsDetectionOn((prev) => !prev);
-  }
-
-  function drawBoxes(dets) {
-    const overlay = overlayRef.current;
-    const video = videoRef.current;
-    if (!overlay || !video) return;
-
-    const rect = video.getBoundingClientRect();
-    const displayW = Math.max(rect.width, 1);
-    const displayH = Math.max(rect.height, 1);
-    overlay.width = displayW;
-    overlay.height = displayH;
-
-    const ctx = overlay.getContext('2d');
-    ctx.clearRect(0, 0, displayW, displayH);
-
-    const scaleX = displayW / captureWidthRef.current;
-    const scaleY = displayH / captureHeightRef.current;
-
-    const colors = [
-      '#22D3EE', '#8B5CF6', '#10B981', '#F59E0B', '#F43F5E',
-      '#38BDF8', '#A78BFA', '#34D399', '#FBBF24', '#FB7185',
-    ];
-
-    ctx.lineWidth = 3;
-    ctx.font = 'bold 13px Inter, sans-serif';
-    ctx.textBaseline = 'top';
-
-    dets.forEach((d, i) => {
-      const color = colors[i % colors.length];
-      const x1 = d.x1 * scaleX;
-      const y1 = d.y1 * scaleY;
-      const x2 = d.x2 * scaleX;
-      const y2 = d.y2 * scaleY;
-      const w = x2 - x1;
-      const h = y2 - y1;
-
-      ctx.strokeStyle = color;
-      ctx.strokeRect(x1, y1, w, h);
-
-      const label = `${d.class_name} ${(d.confidence * 100).toFixed(0)}%`;
-      const metrics = ctx.measureText(label);
-      const labelHeight = 20;
-      const labelX = x1;
-      const labelY = Math.max(4, y1 - labelHeight - 4);
-
-      ctx.fillStyle = color;
-      ctx.fillRect(labelX, labelY, metrics.width + 10, labelHeight);
-      ctx.fillStyle = '#0B1020';
-      ctx.fillText(label, labelX + 5, labelY + 3);
-      ctx.strokeStyle = color;
-    });
-  }
-
-  const detectionLoop = useCallback(async () => {
-    if (!isCameraOn || !isDetectionOn || detectionBusy || loopRef.current !== true) {
-      return;
-    }
-
-    const video = videoRef.current;
-    const canvas = captureCanvasRef.current;
-
-    if (!video || !canvas) {
-      setDetectionStatus('error');
-      setIsDetectionOn(false);
-      setCameraError('Camera or capture canvas not ready.');
-      return;
-    }
-
-    if (video.readyState < 2) {
-      setTimeout(detectionLoop, 300);
-      return;
-    }
-
-    setDetectionBusy(true);
-    setDetectionStatus('running');
-
-    const startTime = performance.now();
-
-    try {
-      const ctx = canvas.getContext('2d');
-      canvas.width = captureWidthRef.current;
-      canvas.height = captureHeightRef.current;
-      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-
-      const blob = await new Promise((resolve) => {
-        canvas.toBlob(resolve, 'image/jpeg', 0.8);
-      });
-
-      if (!blob) {
-        throw new Error('Failed to capture frame from camera.');
-      }
-
-      const formData = new FormData();
-      formData.append('file', blob, 'frame.jpg');
-
-      const controller = new AbortController();
-      abortControllerRef.current = controller;
-      const timeoutId = setTimeout(() => controller.abort(), 15000);
-
-      const response = await fetch(`${API_BASE}/api/detect`, {
-        method: 'POST',
-        body: formData,
-        signal: controller.signal,
-      });
-      clearTimeout(timeoutId);
-      abortControllerRef.current = null;
-
-      if (!response.ok) {
-        const errData = await response.json().catch(() => ({}));
-        throw new Error(errData.detail || 'Detection request failed.');
-      }
-
-      const data = await response.json();
-      const endTime = performance.now();
-      const duration = Math.round(endTime - startTime);
-
-      const dets = data.detections || [];
-      setDetections(dets);
-      setObjectCount(data.count || 0);
-      setLastInferenceAt(Date.now());
-      setInferenceDuration(duration);
-      setDetectionStatus('running');
-      drawBoxes(dets);
-    } catch (err) {
-      if (err.name === 'AbortError') {
-        setCameraError('Detection request timed out.');
-      } else {
-        setCameraError(err.message || 'Detection failed.');
-      }
-      setDetectionStatus('error');
-      setIsDetectionOn(false);
-    } finally {
-      setDetectionBusy(false);
-      abortControllerRef.current = null;
-      if (isCameraOn && isDetectionOn && loopRef.current === true) {
-        setTimeout(detectionLoop, DETECTION_INTERVAL_MS);
-      }
-    }
-  }, [isCameraOn, isDetectionOn, detectionBusy]);
-
-  // Start detection loop when detection is toggled on
-  useEffect(() => {
-    if (isCameraOn && isDetectionOn && !loopRef.current) {
-      loopRef.current = true;
-      setDetectionStatus('starting');
-      detectionLoop();
-    }
-    if (!isCameraOn || !isDetectionOn) {
-      loopRef.current = false;
-      setDetectionStatus('idle');
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isCameraOn, isDetectionOn]);
-
-  /* ---------- Render ---------- */
-  const statusLabels = {
-    disconnected: 'Camera disconnected',
-    'requesting-permission': 'Requesting camera permission',
-    initializing: 'Initializing camera',
-    active: 'Camera active',
-    'permission-denied': 'Camera permission denied',
-    unavailable: 'Camera unavailable',
-    error: 'Camera error',
-  };
-
-  const detectionLabels = {
-    idle: 'Detection paused',
-    starting: 'Detection starting',
-    running: 'Detection running',
-    paused: 'Detection paused',
-    error: 'Detection error',
-  };
-
   return (
-    <main className="page-shell">
-      <div className="page-container">
-        <header className="topbar">
-          <div className="brand">
-            <div className="brand-mark">♻</div>
-            <div className="brand-info">
-              <p className="brand-name">ReCycle<span>AI</span></p>
-              <p className="brand-tagline">{activeModelLabel}</p>
-            </div>
+    <div className="layout">
+      <section
+        onDragOver={(e) => {
+          e.preventDefault();
+          setDrag(true);
+        }}
+        onDragLeave={() => setDrag(false)}
+        onDrop={(e) => {
+          e.preventDefault();
+          setDrag(false);
+          scan(e.dataTransfer.files);
+        }}
+      >
+        <div className="bar">
+          <strong>
+            <ScanLine /> Image scanner
+          </strong>
+          {row ? (
+            <button
+              onClick={() => {
+                setRows([]);
+                setError("");
+              }}
+            >
+              <X />
+              Clear
+            </button>
+          ) : (
+            <span className="mono">{busy ? "ANALYZING" : "PHOTO MODE"}</span>
+          )}
+        </div>
+        <input
+          ref={input}
+          type="file"
+          aria-label="Select images"
+          hidden
+          multiple
+          accept="image/jpeg,image/png,image/webp"
+          onChange={(e) => {
+            scan(e.target.files);
+            e.target.value = "";
+          }}
+        />
+        <div className={"stage " + (drag ? "drag" : "")}>
+          {busy ? (
+            <>
+              <LoaderCircle className="spin" size={34} />
+              <h2>Analyzing images…</h2>
+              <button onClick={() => controller.current.abort()}>Cancel</button>
+            </>
+          ) : row ? (
+            row.ok ? (
+              <img
+                src={row.annotated_image}
+                alt={"Detections in " + row.filename}
+              />
+            ) : (
+              <ErrorText text={row.error} />
+            )
+          ) : (
+            <>
+              <Scanner />
+              <h2>{drag ? "Drop to analyze" : "Drop your images here"}</h2>
+              <p>JPG, PNG or WebP · Up to 15 MB each</p>
+              <button className="primary" onClick={() => input.current.click()}>
+                <Upload />
+                Choose images
+              </button>
+            </>
+          )}
+        </div>
+        {error && <ErrorText text={error} />}
+        {rows.length > 1 && (
+          <div className="pages">
+            {rows.map((r, i) => (
+              <button
+                key={i}
+                title={r.filename}
+                aria-pressed={index === i}
+                onClick={() => setIndex(i)}
+              >
+                {i + 1} · {r.ok ? r.count + " found" : "Error"}
+              </button>
+            ))}
           </div>
-          <div className="api-pill">
-            <span className="status-dot" aria-hidden="true"></span>
-            Local API
-          </div>
-        </header>
-
-                <section className="intro">
-          <p className="eyebrow">Computer vision / Waste classification</p>
-          <h2>Detect waste in real time</h2>
-          <p className="subcopy">
-            Upload an image or use your webcam to identify waste objects with bounding boxes, class labels and confidence scores.
-          </p>
-        </section>
-
-        {activeModel && (
-          <section className="model-banner card">
-            <div className="model-banner-main">
-              <p className="model-banner-label">Active model</p>
-              <p className="model-banner-name">{activeModelLabel}</p>
-              <p className="model-banner-meta">
-                {activeModel.source ? `Source: ${activeModel.source}` : ''}{activeModel.license ? ` ? License: ${activeModel.license}` : ''}
-              </p>
-            </div>
-            <div className="model-banner-classes">
-              <p className="model-banner-label">Classes ({activeClassNames.length})</p>
-              <div className="class-chips">
-                {activeClassNames.map((c) => (
-                  <span className="class-chip" key={c}>{c}</span>
-                ))}
-              </div>
-            </div>
-          </section>
         )}
+        <div className="bar controls">
+          {row ? (
+            <>
+              <button onClick={() => input.current.click()}>
+                <Upload />
+                New scan
+              </button>
+              {row.ok && (
+                <a
+                  download={"recycle-" + (index + 1) + ".jpg"}
+                  href={row.annotated_image}
+                >
+                  <Download />
+                  Save image
+                </a>
+              )}
+            </>
+          ) : (
+            <>
+              <span>
+                <CircleCheck />
+                Automatic detection
+              </span>
+              <span>Up to 10 images</span>
+            </>
+          )}
+        </div>
+      </section>
+      <aside>
+        <div className="bar">
+          <strong>
+            <Scan /> Detection results
+          </strong>
+          {row?.ok && (
+            <span className="mono">{Math.round(row.inference_ms)} ms</span>
+          )}
+        </div>
+        <div className="metrics">
+          <div>
+            <b>{row?.count ?? 0}</b>Objects
+          </div>
+          <div>
+            <b>{Object.keys(row?.counts || {}).length}</b>Categories
+          </div>
+        </div>
+        <h3>Category breakdown</h3>
+        <List
+          counts={row?.counts || {}}
+          message={
+            row?.ok
+              ? "No objects above the threshold."
+              : "Your results will appear here"
+          }
+        />
+        {row?.ok && (
+          <details>
+            <summary>Confidence by object</summary>
+            <ul>
+              {row.detections.map((d, i) => (
+                <li key={i}>
+                  {label(d.class_name)}
+                  <b>{Math.round(100 * d.confidence)}%</b>
+                </li>
+              ))}
+            </ul>
+          </details>
+        )}
+        <p className="hint">
+          {row?.filename ||
+            "For best results, use a well-lit photo with space between items."}
+        </p>
+      </aside>
+    </div>
+  );
+}
 
-        <div className="tabs">
+export default function App() {
+  const [camera, setCamera] = useState(false),
+    [model, setModel] = useState(null),
+    [threshold, setThreshold] = useState(0.3),
+    [settings, setSettings] = useState(false);
+  useEffect(() => {
+    const c = new AbortController();
+    fetch(api + "/api/model", { signal: c.signal })
+      .then((r) => r.json())
+      .then((d) => {
+        setModel(d.active);
+        setThreshold(d.active.confidence_threshold);
+      })
+      .catch(() => {
+        if (!c.signal.aborted) setModel({});
+      });
+    return () => c.abort();
+  }, []);
+  return (
+    <>
+      <header>
+        <div>
+          <div className="logo">
+            <Recycle />
+            ReCycle<span>AI</span>
+          </div>
+          <span className="status">
+            <i className={model?.checkpoint_exists ? "" : "offline"} />
+            {!model
+              ? "Connecting"
+              : model.checkpoint_exists
+                ? "System ready"
+                : "Check API"}
+          </span>
+        </div>
+      </header>
+      <main>
+        <div className="heading">
+          <div>
+            <h1>Waste detection</h1>
+            <p>Identify and count waste in photos or a live camera feed.</p>
+          </div>
           <button
-            className={`tab-button ${activeTab === 'upload' ? 'active' : ''}`}
-            onClick={() => {
-              setActiveTab('upload');
-              setError('');
-              setResult(null);
-            }}
+            className="settings"
+            aria-expanded={settings}
+            onClick={() => setSettings(!settings)}
           >
-            <span className="tab-icon">📷</span>Image Upload
-          </button>
-          <button
-            className={`tab-button ${activeTab === 'camera' ? 'active' : ''}`}
-            onClick={() => {
-              setActiveTab('camera');
-              setCameraError('');
-              setDetections([]);
-              setObjectCount(0);
-            }}
-          >
-            <span className="tab-icon">🎥</span>Live Camera
+            <SlidersHorizontal />
+            Confidence {Math.round(threshold * 100)}%
           </button>
         </div>
-
-        <section className="workspace">
-          {activeTab === 'upload' ? (
-            <div className="upload-section">
-              <div className="card upload-panel">
-                <div className="section-heading">
-                  <span className="step">01</span>
-                  <h3>Upload an image</h3>
-                </div>
-                                <label className="dropzone">
-                  <input type="file" accept="image/*" multiple onChange={chooseFile} />
-                  <div className="upload-icon">+</div>
-                  <strong>{files.length > 1 ? `${files.length} images selected` : (file ? file.name : 'Choose image(s)')}</strong>
-                  <small>
-                    {files.length > 1 ? 'Multiple images ? batch detection will run sequentially' : (file ? 'Image selected ? ready for detection' : 'JPG, PNG or WEBP ? up to 10 images, 15 MB each')}
-                  </small>
-                </label>
-                                <button
-                  className="btn btn-primary detect-button"
-                  onClick={detectUpload}
-                  disabled={(files.length === 0 && !file) || busy}
-                >
-                  {busy ? 'Detecting?' : (files.length > 1 ? `Run batch detection (${files.length})` : 'Run waste detection')}
-                </button>
-                {error && <p className="error-message">{error}</p>}
-              </div>
-
-                            <div className="card result-panel">
-                <div className="section-heading">
-                  <span className="step">02</span>
-                  <h3>Detection result</h3>
-                </div>
-                <div className="image-stage">
-                  {result?.annotated_image ? (
-                    <img src={result.annotated_image} alt="Detected waste with bounding boxes" className="result-image" />
-                  ) : preview ? (
-                    <img src={preview} alt="Selected upload preview" className="result-image" />
-                  ) : (
-                    <div className="empty-state">
-                      <div className="empty-icon">?</div>
-                      <p>Your detected image will appear here</p>
-                    </div>
-                  )}
-                </div>
-                {result && (
-                  <div className="result-summary">
-                    <div className="count-badge">{result.count} object(s) detected</div>
-                    {result.model && (
-                      <small className="meta-note">Model: {result.model.name} ? {result.inference_ms ?? '?'} ms</small>
-                    )}
-                    <div className="detection-list">
-                      {result.detections.map((item, index) => (
-                        <div className="detection-row detection-row-multi" key={`${item.class_id}-${index}-${item.x1}-${item.y1}`}>
-                          <div className="det-main">
-                            <span className="det-name">{item.object_type || item.class_name}</span>
-                            {item.material_type && <span className="det-material">Material: {item.material_type}</span>}
-                          </div>
-                          <div className="det-conf">
-                            {item.object_confidence != null ? (
-                              <>
-                                <b>{(item.object_confidence * 100).toFixed(1)}%</b>
-                                {item.material_confidence != null && <small>mat {(item.material_confidence * 100).toFixed(1)}%</small>}
-                              </>
-                            ) : (
-                              <b>{(item.confidence * 100).toFixed(1)}%</b>
-                            )}
-                          </div>
-                        </div>
-                      ))}
-                      {result.count === 0 && (
-                        <small className="empty-note">No objects detected above the confidence threshold.</small>
-                      )}
-                    </div>
-                  </div>
-                )}
-                {batchResults && (
-                  <div className="result-summary batch-results">
-                    <div className="count-badge">{batchResults.succeeded}/{batchResults.total} images processed</div>
-                    {batchResults.model && (
-                      <small className="meta-note">Model: {batchResults.model.name}</small>
-                    )}
-                    <div className="batch-list">
-                      {batchResults.results.map((r, idx) => (
-                        <div className="batch-item" key={`${r.filename}-${idx}`}>
-                          <div className="batch-item-header">
-                            <strong className="batch-filename">{r.filename}</strong>
-                            <span className={`batch-status ${r.ok ? 'ok' : 'fail'}`}>
-                              {r.ok ? `${r.count} object(s)` : 'Error'}
-                            </span>
-                          </div>
-                          {r.ok && r.annotated_image && (
-                            <img src={r.annotated_image} alt={`Detections for ${r.filename}`} className="batch-image" />
-                          )}
-                          {r.ok && r.detections && r.detections.length > 0 && (
-                            <div className="detection-list compact">
-                              {r.detections.map((d, i) => (
-                                <div className="detection-row" key={`${d.class_id}-${i}-${d.x1}`}>
-                                  <span>{d.object_type ? `${d.object_type}${d.material_type ? ` (${d.material_type})` : ''}` : d.class_name}</span>
-                                  <b>{((d.object_confidence ?? d.confidence) * 100).toFixed(1)}%</b>
-                                </div>
-                              ))}
-                            </div>
-                          )}
-                          {r.ok && r.count === 0 && (
-                            <small className="empty-note">No objects detected.</small>
-                          )}
-                          {!r.ok && <small className="error-note">{r.error}</small>}
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
-              </div>
-            </div>
-          ) : (
-            <div className="live-workspace camera-section">
-              <div className="card camera-panel">
-                <div className="section-heading">
-                  <span className="step">01</span>
-                  <h3>Live Camera Detection</h3>
-                </div>
-
-                {/* Camera status + error */}
-                {cameraStatus === 'error' || cameraStatus === 'permission-denied' || cameraStatus === 'unavailable' && (
-                  <div className="camera-alert error">
-                    {cameraError || 'Camera error occurred.'}
-                    <button className="btn btn-outline retry-button" onClick={startCamera}>
-                      Retry
-                    </button>
-                  </div>
-                )}
-
-                <div className="camera-stage">
-                  {/* Always keep the video element mounted so videoRef is available. */}
-                  <video
-                    ref={videoRef}
-                    autoPlay
-                    muted
-                    playsInline
-                    className={`camera-video ${isCameraOn ? 'active' : ''}`}
-                  />
-                  {/* Hidden canvas for frame capture (not rendered visibly) */}
-                  <canvas ref={captureCanvasRef} className="capture-canvas" style={{ display: 'none' }} />
-                  <canvas ref={overlayRef} className="camera-overlay" />
-                  {!isCameraOn && (
-                    <div className="camera-placeholder">
-                      <div className="empty-icon">🎥</div>
-                      <p>Camera is off. Click Start Camera to begin.</p>
-                    </div>
-                  )}
-                  {cameraStatus === 'initializing' && (
-                    <div className="camera-loading">
-                      <div className="spinner"></div>
-                      <p>Starting camera…</p>
-                    </div>
-                  )}
-                </div>
-
-                <div className="camera-controls">
-                  {!isCameraOn ? (
-                    <button className="btn btn-primary cam-button start" onClick={startCamera}>
-                      Start Camera
-                    </button>
-                  ) : (
-                    <>
-                      <button className="btn btn-danger cam-button stop" onClick={stopCamera}>
-                        Stop Camera
-                      </button>
-                      <button
-                        className={`btn btn-success detect-button ${isDetectionOn ? 'active' : ''}`}
-                        onClick={toggleDetection}
-                        disabled={detectionBusy}
-                      >
-                        {isDetectionOn ? 'Pause Detection' : 'Start Detection'}
-                      </button>
-                    </>
-                  )}
-                  {detectionBusy && <span className="busy-badge">Inferring…</span>}
-                </div>
-
-                                <div className="camera-status-bar">
-                  <span className={`status-dot ${cameraStatus === 'active' ? 'live' : ''}`} aria-hidden="true"></span>
-                  <span className="status-text">{statusLabels[cameraStatus]}</span>
-                  {isCameraOn && (
-                    <>
-                      <span className="divider">?</span>
-                      <span className="status-text">{detectionLabels[detectionStatus]}</span>
-                      <span className="divider">?</span>
-                      <span className="status-text">
-                        {captureWidthRef.current}x{captureHeightRef.current}
-                      </span>
-                      {activeModel && (
-                        <>
-                          <span className="divider">?</span>
-                          <span className="status-text">{activeModel.name}</span>
-                        </>
-                      )}
-                      {lastInferenceAt && (
-                        <>
-                          <span className="divider">?</span>
-                          <span className="status-text">
-                            Last inference {inferenceDuration ? `(~${inferenceDuration}ms)` : ''}
-                          </span>
-                        </>
-                      )}
-                    </>
-                  )}
-                </div>
-              </div>
-
-
-              <div className="card result-panel camera-results">
-                <div className="section-heading">
-                  <span className="step">02</span>
-                  <h3>Live Detections</h3>
-                </div>
-                {!isCameraOn ? (
-                  <div className="camera-result-stage empty">
-                    <div className="empty-icon">□</div>
-                    <p>Start the camera to see live detections.</p>
-                  </div>
-                ) : null}
-                <div className="result-summary">
-                  <div className="count-badge">{objectCount} object(s) detected</div>
-                  <div className="detection-list">
-                    {detections.map((item, index) => (
-                      <div className="detection-row" key={`${item.class_id}-${index}`}>
-                        <span>{item.object_type ? `${item.object_type}${item.material_type ? ` (${item.material_type})` : ''}` : item.class_name}</span>
-                        <b>{((item.object_confidence ?? item.confidence) * 100).toFixed(1)}%</b>
-                      </div>
-                    ))}
-                    {isCameraOn && detections.length === 0 && !detectionBusy && (
-                      <small className="empty-note">No objects detected above the confidence threshold.</small>
-                    )}
-                  </div>
-                  {detectionStatus === 'error' && (
-                    <p className="error-message">{cameraError || 'Detection error occurred.'}</p>
-                  )}
-                </div>
-              </div>
-            </div>
-          )}
-        </section>
-
-                <footer>ReCycleAI - Local waste detection - CPU inference</footer>
-      </div>
-    </main>
+        {settings && (
+          <div className="options">
+            <label>
+              Minimum confidence{" "}
+              <input
+                aria-label="Minimum confidence"
+                type="range"
+                min=".1"
+                max=".9"
+                step=".05"
+                value={threshold}
+                onChange={(e) => setThreshold(Number(e.target.value))}
+              />
+            </label>
+            Applies to the next scan or camera session. Lower values can add
+            false detections.
+          </div>
+        )}
+        <nav>
+          {["Image upload", "Live camera"].map((text, i) => (
+            <button
+              key={text}
+              aria-pressed={camera === !!i}
+              onClick={() => setCamera(!!i)}
+            >
+              {i ? <Video /> : <Photo />}
+              {text}
+            </button>
+          ))}
+        </nav>
+        {camera ? (
+          <Camera threshold={threshold} model={model} />
+        ) : (
+          <Photos threshold={threshold} />
+        )}
+        <footer>
+          <span>
+            {model?.name || "ReCycleAI"} · {model?.engine || "YOLO11"}
+          </span>
+          <details>
+            <summary>
+              Supported labels <ArrowUpRight />
+            </summary>
+            <p>
+              {model?.class_names?.map(label).join(" · ") ||
+                "Connect to the API to view labels."}
+            </p>
+            <p>
+              Fast mode uses the primary model. Detail mode adds material and
+              available shape predictions. A detected object may still be
+              reusable.
+            </p>
+          </details>
+        </footer>
+      </main>
+    </>
   );
 }

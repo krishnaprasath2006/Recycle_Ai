@@ -29,3 +29,8 @@ backend/models/bower_multihead.pt
 
 # Scratch
 _tmp_write.py
+
+# Derived inference graphs and local evaluations
+backend/models/*.onnx*
+runs/
+backend/models/yolo11n.pt
