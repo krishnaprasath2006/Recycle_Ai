@@ -1,0 +1,43 @@
+{
+  "dataset": "URWDD_YOLO only",
+  "model": "YOLO11n pretrained",
+  "epochs_requested": 30,
+  "image_size": 640,
+  "batch_size": 8,
+  "gpu": "Tesla T4",
+  "class_names": [
+    "Match_Box",
+    "aluminium_foil",
+    "cigarette_packet",
+    "cloth",
+    "cotton",
+    "glass",
+    "glass_bottle",
+    "medicine_wrapper",
+    "metal",
+    "newspaper",
+    "nylon",
+    "paper",
+    "paper_cardboard",
+    "paper_cup",
+    "plastic",
+    "plastic carry",
+    "plastic_bottle",
+    "plastic_container",
+    "plastic_sack",
+    "rubber",
+    "thermocol"
+  ],
+  "images_by_split": {
+    "train": 4490,
+    "val": 1010,
+    "test": 505
+  },
+  "total_images": 6005,
+  "total_boxes": 16769,
+  "test_precision": 0.5290857197731195,
+  "test_recall": 0.32501709044321536,
+  "test_map50": 0.34865233638705895,
+  "test_map50_95": 0.27134203341313506,
+  "best_checkpoint": "/content/drive/MyDrive/ReCycleAI/Detection_Training/ReCycleAI_URWDD_30ep_20261205_135259/weights/best.pt"
+}

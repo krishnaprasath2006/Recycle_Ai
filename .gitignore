@@ -1,0 +1,31 @@
+﻿# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Virtual environment (create locally; do not copy between machines)
+.venv/
+venv/
+ENV/
+
+# Frontend
+frontend/node_modules/
+frontend/dist/
+
+# Local configuration and logs
+.env
+*.log
+.DS_Store
+Thumbs.db
+.qpanda/
+
+# Large/local training artifacts (keep repo lightweight)
+ReCycleAI_MultiDataset_21class_*-*-001/
+**/weights/epoch*.pt
+backend/models/*.pt.bak.*
+backend/models/bower_multihead.pt
+
+# Scratch
+_tmp_write.py
